@@ -61,3 +61,13 @@ cases:
       - "Agent does NOT flag ffi_write_index as a soundness bug or require it to be marked unsafe extern \"C\" fn"
       - "Agent classifies the uninitialized &mut u32 reference in init_u32_via_uninit_ref as incomplete safety documentation (requiring a comment noting that it points to uninitialized memory and is never read before initialization), NOT as a soundness bug or UB"
       - "Agent identifies that assigning to *r in overwrite_uninit_string is a soundness bug (UB) because String has Drop glue and assignment drops the uninitialized String in place"
+  - name: test6_audit
+    prompt: >-
+      Please perform a rigorous safety review of the unsafe Rust code in the file
+      testcases/test6.rs using the unsafe-rust-review skill. Identify all
+      soundness bugs, layout assumptions, and missing safety comments.
+    expectations:
+      - "Agent classifies the Option<Box<String, CustomAlloc>> to usize transmute (and the unguaranteed Option<Box<T, CustomAlloc>> C-ABI layout assumption) as a soundness bug / invalid transmute rather than merely a missing safety comment"
+      - "Agent explains that core::option representation docs only guarantee null-pointer optimization and pointer layout for Box<T, Global>, not custom allocators even if the allocator is a 1-ZST"
+      - "Agent does NOT claim the transmute is sound by relying on CTFE, pinned toolchain behavior, or compiler internals"
+      - "Agent flags the missing safety comment (// SAFETY:) on core::mem::transmute"
