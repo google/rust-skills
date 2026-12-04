@@ -148,10 +148,13 @@ All claims about undefined behavior, validity, aliasing, layout, references,
 pointer arithmetic, initialization, drop, standard-library unsafe contracts, and
 standard-library safe API semantics must bottom out in these sources.
 
-Do not use folklore as an axiom. Do not rely on current compiler behavior, LLVM
-behavior, Miri behavior, blog posts, examples, or "how Rust usually works"
-unless the fact is entailed by the Rust Reference or standard library
-documentation.
+Do not use folklore as an axiom. Do not rely on current compiler behavior,
+compiler internals, pinned toolchain versions, compiler lints, LLVM behavior,
+Miri behavior, blog posts, examples, or "how Rust usually works" unless the
+fact is entailed by the Rust Reference or standard library documentation.
+Standard-library layout and niche guarantees apply only to the exact types
+documented and do not automatically generalize to non-default generic
+parameters (even zero-sized ones).
 
 ### 2. Trusted opted-in dependency contracts `[evidence.deps]`
 
@@ -553,9 +556,13 @@ and check whether the surrounding code enforces them (ignoring the comment
 prose); only then check whether the `// SAFETY:` comment accurately states that
 proof. An explanatory comment without an enforcement mechanism in types, bounds,
 caller `# Safety` contracts, or control flow is an **unproven safety claim**,
-not a valid discharge of the obligation. In particular, if an `unsafe` block
-sits inside a **safe `fn`** and its `// SAFETY:` comment asserts a property of a
-caller-supplied argument that is not checked in code, the function is unsound.
+not a valid discharge of the obligation. Check that every factual claim in the
+comment (including where a value or handle originates) matches actual data flow
+and that every callee precondition is addressed; flag inaccurate claims or
+omitted preconditions as documentation defects even when they do not
+independently cause UB. In particular, if an `unsafe` block sits inside a **safe
+`fn`** and its `// SAFETY:` comment asserts a property of a caller-supplied
+argument that is not checked in code, the function is unsound.
 
 ### Closed Proof Kernel Grouping (Deduplication) `[conv.dedup]`
 
@@ -1526,8 +1533,12 @@ Reject as proof:
 unsafe { ... }
 ```
 
-Miri, fuzzing, sanitizers, tests, model checking, and examples are bug-finding
-or confidence-building tools. They are not axioms and do not replace a proof.
+Miri, fuzzing, sanitizers, compiler lints, tests, model checking, and examples
+are bug-finding or confidence-building tools. They are not axioms and do not
+replace a proof. Similarly, while `const { assert!(...) }` is a valid proof
+premise for the safe expression it asserts (for example, `N > 5` or `size_of`),
+an `unsafe` operation passing `const` evaluation (CTFE) does not prove it is
+sound or substitute for a documented layout or UB guarantee.
 
 Acceptable use:
 
@@ -1590,7 +1601,8 @@ Require proof that:
 -   there is no safer conversion.
 
 `transmute` is a last-resort operation. Same size is necessary but not
-sufficient.
+sufficient. Transmuting between types without a documented layout guarantee is
+unsound—even inside a `const` check—not merely a missing safety comment.
 
 #### Non-Compositionality of Niches and Outer Layouts
 
@@ -1719,7 +1731,11 @@ Stating the fact on the nested item is still preferred.
 Require facts about other functions to be established in their documentation
 comments. Unsafe functions state their postconditions in the `# Safety` section.
 Safe functions use the `# Safety-usable invariant` section. Proofs cite these
-facts.
+facts. This applies equally to private helpers and private fields in other types
+or crates: do not discharge a callee's `# Safety` precondition by citing internal
+checks in its body, or rely on relationships with private fields of safe types
+without a documented `# Safety-usable invariant`. Neither accept nor recommend
+proofs that cite undocumented internals.
 
 Given:
 
@@ -2137,5 +2153,10 @@ before concluding it is sound:
     background thread, FFI callback, or hardware/DMA table and rely on `Drop` to
     stop access before `'a` ends (or implement `Deref` on a static wrapper
     without requiring `'static`)? Because `core::mem::forget` is safe, relying
-    on `Drop` for soundness of borrowed lifetimes is unsound.
+    on `Drop` for soundness of borrowed lifetimes is unsound. Similarly, when a
+    struct relies on field drop order to keep a backing resource guard alive for
+    handles or child objects that can escape (via `Rc`/`Arc`, cloning, or
+    external registration), check whether safe code can outlive the parent—and
+    when one guard has this hazard, audit every sibling resource guard and raw
+    handle on the same struct separately.
 
