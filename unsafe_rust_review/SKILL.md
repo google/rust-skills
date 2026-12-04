@@ -148,10 +148,13 @@ All claims about undefined behavior, validity, aliasing, layout, references,
 pointer arithmetic, initialization, drop, standard-library unsafe contracts, and
 standard-library safe API semantics must bottom out in these sources.
 
-Do not use folklore as an axiom. Do not rely on current compiler behavior, LLVM
-behavior, Miri behavior, blog posts, examples, or "how Rust usually works"
-unless the fact is entailed by the Rust Reference or standard library
-documentation.
+Do not use folklore as an axiom. Do not rely on current compiler behavior,
+compiler internals, pinned toolchain versions, compiler lints, LLVM behavior,
+Miri behavior, blog posts, examples, or "how Rust usually works" unless the
+fact is entailed by the Rust Reference or standard library documentation.
+Standard-library layout and niche guarantees apply only to the exact types
+documented and do not automatically generalize to non-default generic
+parameters (even zero-sized ones).
 
 ### 2. Trusted opted-in dependency contracts `[evidence.deps]`
 
@@ -1526,8 +1529,12 @@ Reject as proof:
 unsafe { ... }
 ```
 
-Miri, fuzzing, sanitizers, tests, model checking, and examples are bug-finding
-or confidence-building tools. They are not axioms and do not replace a proof.
+Miri, fuzzing, sanitizers, compiler lints, tests, model checking, and examples
+are bug-finding or confidence-building tools. They are not axioms and do not
+replace a proof. Similarly, while `const { assert!(...) }` is a valid proof
+premise for the safe expression it asserts (for example, `N > 5` or `size_of`),
+an `unsafe` operation passing `const` evaluation (CTFE) does not prove it is
+sound or substitute for a documented layout or UB guarantee.
 
 Acceptable use:
 
@@ -1590,7 +1597,8 @@ Require proof that:
 -   there is no safer conversion.
 
 `transmute` is a last-resort operation. Same size is necessary but not
-sufficient.
+sufficient. Transmuting between types without a documented layout guarantee is
+unsound—even inside a `const` check—not merely a missing safety comment.
 
 #### Non-Compositionality of Niches and Outer Layouts
 
