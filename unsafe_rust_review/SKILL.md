@@ -705,6 +705,13 @@ Example:
 ///    this function takes ownership.
 ```
 
+Unlike raw pointers, Rust reference parameters (`&T`, `&mut T`) on an `unsafe
+fn` already enforce non-nullness, alignment, and call-duration aliasing through
+the type system. Do not require `# Safety` to restate those baseline reference
+invariants; document only additional obligations (such as lifetimes or
+non-aliasing extending beyond the call, or uninitialized out-parameters per
+`[ref.uninit]`).
+
 ### 5. Distinguish validity, initialization, and aliasing `[doc.validity-init-aliasing]`
 
 These are separate proof obligations.
@@ -844,6 +851,22 @@ through its signature:
     callers commonly pass pointing to uninitialized stack memory), apply the
     [Uninitialized memory behind references (`UCG#414`)](#uninitialized-memory-behind-references-ucg414)
     rules below.
+-   Safe Rust APIs wrapping foreign state may rely on invariants actually
+    upheld by foreign code (as a project-local FFI invariant
+    `[evidence.project]` or trusted foreign contract `[evidence.deps]`, such
+    as non-concurrent foreign mutation) without being `unsafe fn`, provided
+    safe Rust code cannot violate them. If such an upheld foreign invariant is
+    undocumented, flag incomplete documentation rather than demanding
+    `unsafe fn`; if foreign code is untrusted or may concurrently mutate the
+    state without synchronization, flag a soundness bug.
+-   When an FFI binding generator (such as UniFFI) cannot express `unsafe fn` or
+    `unsafe trait` on FFI-only entry points or callback interfaces, do not treat
+    the missing `unsafe` keyword on the FFI boundary itself as a soundness bug
+    when foreign-side preconditions are documented. Still flag actual UB in the
+    body, raw integer-to-pointer handles where the generator supports safe
+    opaque objects or validated handle tables, and safe-Rust exposure outside an
+    FFI-only boundary (where restricting Rust visibility or wrapping Rust-side
+    adapters in `unsafe` is possible).
 
 ### 8. Do not strengthen contracts you do not own `[doc.no-strengthen]`
 
