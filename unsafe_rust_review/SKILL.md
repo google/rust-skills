@@ -1586,6 +1586,13 @@ The standard-library slice constructors require non-null aligned pointers even
 for zero-length slices and ZSTs. Use a proper dangling-but-non-null aligned
 pointer where the API permits it.
 
+When a pointer is guaranteed non-null by a trusted library or specification
+invariant rather than a runtime check, require documenting that invariant in
+`// SAFETY:` (or, when checking defensively, fail closed with an assertion or
+error, or map `(null, 0)` to `&[]` where empty is valid). Never recommend
+silently skipping or dropping data on a null pointer, as masking a violated
+invariant can introduce logic or security bugs.
+
 ### 5. Packed field address through intermediate reference `[rej.packed-ref]`
 
 Reject:
