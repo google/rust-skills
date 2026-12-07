@@ -2107,6 +2107,8 @@ the following distinctions strictly:
         `UCG#414` citation); if completely undocumented, flag it as **Incomplete
         Safety Documentation** (not a soundness bug).
 
+### Shared references, `UnsafeCell`, and opaque handles `[ref.interior-mut]`
+
 `UnsafeCell` is not a general aliasing eraser. It permits interior mutation
 through shared references only for a pointed-to `UnsafeCell` value itself. A
 shared reference `&T` where `T` contains `UnsafeCell` allows mutating the cell
@@ -2114,6 +2116,17 @@ contents safely (e.g. via `Cell::set`), but creating `&mut T` while a shared
 `&T` exists is still undefined behavior, even if no code reads or writes the
 `UnsafeCell`. Similarly, mutating a shared reference value directly without
 going through `UnsafeCell` is UB.
+
+For zero-sized opaque FFI handles (such as `#[repr(C)]` structs containing only
+`[u8; 0]` and `PhantomData`), `&T` covers zero Rust-visible bytes. Passing a
+pointer derived from `&T` to a mutating foreign API does not violate Rust's
+shared-reference immutability rule when all APIs exposed on `&T` support
+concurrent thread-safe access and mutation on the foreign object, or when `T`
+is `!Sync` (and single-threaded shared access does not invalidate active Rust
+borrows). Instead, verify that `Sync` matches the foreign object's
+thread-safety and that the wrapper's `# Safety` contracts do not contradict
+shared mutation (flag a contradiction as incomplete documentation rather than
+demanding `&mut T`).
 
 ## High-Risk Hazard Checklists `[hazard]`
 
