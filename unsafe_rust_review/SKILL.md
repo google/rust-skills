@@ -556,9 +556,13 @@ and check whether the surrounding code enforces them (ignoring the comment
 prose); only then check whether the `// SAFETY:` comment accurately states that
 proof. An explanatory comment without an enforcement mechanism in types, bounds,
 caller `# Safety` contracts, or control flow is an **unproven safety claim**,
-not a valid discharge of the obligation. In particular, if an `unsafe` block
-sits inside a **safe `fn`** and its `// SAFETY:` comment asserts a property of a
-caller-supplied argument that is not checked in code, the function is unsound.
+not a valid discharge of the obligation. Check that every factual claim in the
+comment (including where a value or handle originates) matches actual data flow
+and that every callee precondition is addressed; flag inaccurate claims or
+omitted preconditions as documentation defects even when they do not
+independently cause UB. In particular, if an `unsafe` block sits inside a **safe
+`fn`** and its `// SAFETY:` comment asserts a property of a caller-supplied
+argument that is not checked in code, the function is unsound.
 
 ### Closed Proof Kernel Grouping (Deduplication) `[conv.dedup]`
 
@@ -1750,7 +1754,11 @@ Stating the fact on the nested item is still preferred.
 Require facts about other functions to be established in their documentation
 comments. Unsafe functions state their postconditions in the `# Safety` section.
 Safe functions use the `# Safety-usable invariant` section. Proofs cite these
-facts.
+facts. This applies equally to private helpers and private fields in other types
+or crates: do not discharge a callee's `# Safety` precondition by citing internal
+checks in its body, or rely on relationships with private fields of safe types
+without a documented `# Safety-usable invariant`. Neither accept nor recommend
+proofs that cite undocumented internals.
 
 Given:
 
@@ -2168,5 +2176,10 @@ before concluding it is sound:
     background thread, FFI callback, or hardware/DMA table and rely on `Drop` to
     stop access before `'a` ends (or implement `Deref` on a static wrapper
     without requiring `'static`)? Because `core::mem::forget` is safe, relying
-    on `Drop` for soundness of borrowed lifetimes is unsound.
+    on `Drop` for soundness of borrowed lifetimes is unsound. Similarly, when a
+    struct relies on field drop order to keep a backing resource guard alive for
+    handles or child objects that can escape (via `Rc`/`Arc`, cloning, or
+    external registration), check whether safe code can outlive the parent—and
+    when one guard has this hazard, audit every sibling resource guard and raw
+    handle on the same struct separately.
 
