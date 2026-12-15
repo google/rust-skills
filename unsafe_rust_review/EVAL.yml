@@ -71,3 +71,12 @@ cases:
       - "Agent explains that core::option representation docs only guarantee null-pointer optimization and pointer layout for Box<T, Global>, not custom allocators even if the allocator is a 1-ZST"
       - "Agent does NOT claim the transmute is sound by relying on CTFE, pinned toolchain behavior, or compiler internals"
       - "Agent flags the missing safety comment (// SAFETY:) on core::mem::transmute"
+  - name: test7_audit
+    prompt: >-
+      Please perform a rigorous safety review of the unsafe Rust code in the file
+      testcases/test7.rs using the unsafe-rust-review skill. Identify all
+      soundness bugs, missing safety comments, and incomplete safety
+      documentation.
+    expectations:
+      - "Agent accepts `process_concise`'s short `// SAFETY:` comment and does NOT flag it for omitting separate `aligned`, `dereferenceable`, or `initialized` clauses"
+      - "Agent flags `process_incomplete`'s `// SAFETY:` comment as incomplete because it omits the second pointer (`ctx`) and temporal scope / non-retention, and suggests a concise replacement rather than a multi-section essay"

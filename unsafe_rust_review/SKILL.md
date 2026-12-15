@@ -336,6 +336,18 @@ Project-local invariants are not self-proving. Every unsafe proof that cites one
 must name it precisely, and review must verify that the invariant is established
 and preserved everywhere.
 
+A `// SAFETY:` comment may cite an explicitly documented project-local shorthand
+convention (for example, a top-of-file or module doc comment, or a crate doc
+such as `FFI.md`, defining what "ordinary FFI" or a "simple call" means for raw
+pointer parameters: non-null, valid for reads/writes of the target type, live
+for the duration of the call, and not retained by the callee), provided that:
+
+-   the referenced documentation explicitly defines those obligations;
+-   review verifies from the code that the call actually satisfies that
+    definition; and
+-   the comment still states any additional site-specific obligations (such as a
+    type-erased pointer cast, extended lifetime, or mutability constraint).
+
 ### 6. Local facts `[evidence.local]`
 
 Local facts include facts visible at the program point:
@@ -460,6 +472,23 @@ Example:
 // Therefore all obligations of `from_raw_parts` are discharged.
 let s = unsafe { core::slice::from_raw_parts(ptr, len) };
 ```
+
+Concise comments are acceptable—and preferred over boilerplate—whenever every
+relevant obligation is still clear and checkable. Comments do not need rigid
+`Operation:` / `Contract:` / `Evidence:` headings or Rust standardese if plain
+prose unambiguously discharges each obligation:
+
+```rust
+// SAFETY: `msg` (`*const Foo` via `IsFoo`'s `# Safety-usable invariant`) and
+// `ctx` are valid, non-null pointers for this call; `ffi_process` does not
+// retain either pointer.
+unsafe { ffi_process(msg.as_raw(), ctx as *const Ctx) }
+```
+
+When flagging an incomplete safety comment during review, suggest a concise
+replacement covering only the missing obligations (matching the local style)
+rather than demanding a multi-section `Operation:` / `Contract:` / `Evidence:`
+template.
 
 Example for unsafe attributes:
 
@@ -734,7 +763,9 @@ A pointer can be:
 -   non-aliasing at one point but aliased after a callback or reentrant call.
 
 Never collapse these into "valid pointer." State each property explicitly when
-relevant.
+relevant. (This applies to `# Safety` contracts on `unsafe fn`; for `// SAFETY:`
+comments on call sites deriving raw pointers directly from live Rust
+references, owned values, or safe views, see `[rej.pointer-valid]`.)
 
 ### 6. Do not rely on folklore facts `[doc.folklore]`
 
@@ -1084,7 +1115,9 @@ let p = unsafe { ptr.add(i) };
 
 Do not merely say "bounds checked above" unless the callee contract is only a
 bounds obligation. Most pointer operations have allocation, alignment,
-initialization, provenance, aliasing, and size obligations too.
+initialization, provenance, aliasing, and size obligations too. (For locally
+derived FFI pointers and explicitly documented project-local shorthand
+conventions, see `[rej.pointer-valid]` and `[evidence.project]`.)
 
 ### 3. Which premises prove the contract? `[comment.premises]`
 
@@ -1290,9 +1323,12 @@ Do not paste the contract's text: copies drift, and an intra-doc link lets
 rustdoc catch a rename.
 
 This rule only applies to a `# Safety` section that delegates part of its
-contract to another documented contract. It does not apply to `// SAFETY:`
-proofs: a proof still enumerates the callee's obligations and discharges them
-one by one (`[comment.contract]`).
+contract to another documented contract. For `// SAFETY:` proofs, a proof still
+enumerates the callee's obligations and discharges them one by one
+(`[comment.contract]`), except where `[evidence.project]` permits citing an
+explicitly documented project-local FFI shorthand convention or
+`[rej.pointer-valid]` permits bundled validity phrasing for locally derived
+pointers.
 
 ## Required proof topics checklist `[topics]`
 
@@ -1525,6 +1561,31 @@ For slices or ranges, require the full range:
 // `len * size_of::<T>()` bytes, points to `len` initialized `T`s, and the full
 // range lies in one live allocation.
 ```
+
+**Exception for pointers derived locally from live Rust references, values, or
+safe views:** When a raw pointer is created directly in local code from a safe
+Rust reference (`&x`, `&mut x`), owned value, slice (`s.as_ptr()`), or safe
+view/wrapper type whose documented representation guarantees a live pointee,
+non-nullness, alignment, dereferenceability, and initialization follow
+mechanically from the source type. Do not reject concise bundled phrasing such as
+`"valid, non-null pointer"`, `"valid <T> pointer"`, or `"live
+reference-equivalent pointer"`, and do not demand separate clauses for
+`aligned`, `dereferenceable`, `initialized`, or `single allocation` unless a
+specific hazard applies (such as `#[repr(packed)]`, `MaybeUninit`,
+zero-length/ZST slices, pointer arithmetic, or casting to a stricter type).
+
+Concise FFI comments must still establish the properties that vary across calls
+and are not implied by the source type alone:
+
+1.  **Nullability and validity**: one brief phrase covering each raw pointer
+    argument.
+2.  **Temporal scope and non-retention**: whether the pointee only needs to
+    outlive the call without being retained, or must remain live longer or
+    transfers ownership.
+3.  **Type-erased casts**: why `*const c_void`/`*mut c_void` or a reinterpreted
+    pointer matches the callee's expected concrete type.
+4.  **Non-trivial aliasing or mutability**: when shared/mutable aliasing rules
+    are not self-evident from `&T`/`&mut T`.
 
 ### 2. "Caller guarantees it" `[rej.caller-guarantees]`
 
