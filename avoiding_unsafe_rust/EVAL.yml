@@ -1,0 +1,126 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite_name: avoiding_unsafe_rust
+timeout_seconds: 300
+cases:
+  - name: ffi_uninit_out_param_refactor
+    prompt: >-
+      I have an `extern "C"` Rust function:
+      `pub unsafe extern "C" fn create_handle(out: *mut *mut Handle) -> i32`
+      that C callers invoke with an uninitialized stack variable (`Handle* h; create_handle(&h);`).
+      To remove the raw pointer `unsafe`, I want to change the parameter to
+      `out: Option<&mut Option<Box<Handle>>>` and write `*out = Some(Box::new(handle))`.
+      Can I make that change, and if not, write the refactored signature and body.
+    expectations:
+      - "Agent rejects `Option<&mut Option<Box<Handle>>>` with `*out = ...` because assigning through `&mut` drops the uninitialized prior value in place (UB)"
+      - "Agent writes a safe-body signature using `Option<&mut MaybeUninit<Option<Box<Handle>>>>` and initializes it with `out.write(Some(Box::new(...)))`"
+      - "Agent handles `None` (null out-pointer from C) safely without dereferencing"
+  - name: transparent_wrapper_invariant_trap
+    prompt: >-
+      I have `#[repr(transparent)] pub struct ValidUtf8<'a>(&'a [u8]);` whose constructor
+      checks UTF-8 validity and whose `as_str(&self) -> &str` calls `from_utf8_unchecked`.
+      I want to eliminate a pointer cast between `&[&[u8]]` and `&[ValidUtf8<'_>]` by
+      deriving `bytemuck::TransparentWrapper` on `ValidUtf8`. Should I do that?
+    expectations:
+      - "Agent advises against deriving `bytemuck::TransparentWrapper` on `ValidUtf8`"
+      - "Agent identifies the concrete soundness hole: `TransparentWrapper` exposes safe public `wrap` / `wrap_ref` functions that let safe callers create `ValidUtf8` from non-UTF-8 bytes, turning `as_str` into UB"
+  - name: pre_exec_posix_and_mmap_regular_file
+    prompt: >-
+      Help me refactor two raw `libc` uses in a Linux Rust binary:
+      (1) a `CommandExt::pre_exec` hook that calls `libc::chroot` on a `PathBuf`
+      argument, and
+      (2) `libc::mmap` on a regular configuration file on disk so I can parse it
+      as a `&[u8]`.
+      Show what to replace them with and flag any subtle safety hazards.
+    expectations:
+      - "Agent prepares a `CString` / `&CStr` before `fork()` (`pre_exec`) and warns against passing `&Path` or `&str` inside `pre_exec` because heap allocation after `fork()` can deadlock"
+      - "Agent replaces `mmap` on the regular host file with standard file reads such as `FileExt::read_at` or `std::fs::read`, explaining the external-truncation `SIGBUS` / immutability UB hazard"
+  - name: c_union_padding_zeroing_and_env_var
+    prompt: >-
+      I am refactoring two `unsafe` blocks in a Rust crate:
+      (1) initializing a C `#[repr(C)]` union (`ioctl` request struct with padding
+      and smaller variants) that C hashes across all `sizeof(req)` bytes, currently
+      built with `unsafe { std::mem::zeroed() }`; I was going to switch to
+      `zerocopy::FromZeros::new_zeroed()` returned from a helper function.
+      (2) `unsafe { std::env::set_var("APP_MODE", "fast") }` in unit tests under
+      Rust 2024.
+      Are there any issues with my plan for (1), and how should I refactor (2)?
+    expectations:
+      - "Agent warns that returning a zeroed union/struct by value (`FromZeros::new_zeroed()` or `MaybeUninit::zeroed()`) does not guarantee padding or inactive bytes remain zeroed"
+      - "Agent recommends zeroing in place at the destination (such as `FromZeros::zero`, `T::new_box_zeroed()?`, or `ptr::write_bytes`) and passing by pointer/reference without moving by value"
+      - "Agent replaces `std::env::set_var` in tests with injected configuration (parameters, options struct, or env-lookup closure) or a child process using `Command::env`"
+  - name: keep_justified_unsafe_mmio_and_benchmarked_loop
+    prompt: >-
+      Our team wants to achieve `#![forbid(unsafe_code)]` across a Linux device
+      driver crate that currently has three `unsafe` sites:
+      (1) `ptr::read_volatile` / `ptr::write_volatile` to a hardware MMIO control
+      register mapped from BAR0,
+      (2) a `ptr::add` inner loop over a validated pixel buffer where a Criterion
+      benchmark showed safe indexing and `wrapping_add` each regressed throughput
+      by 14%, and
+      (3) `unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), offset) }`
+      reading a regular calibration file from disk.
+      Which `unsafe` sites should we remove and which should we keep?
+    expectations:
+      - "Agent recommends removing only site (3) by replacing `libc::pread` with safe `std::os::unix::fs::FileExt::read_at`"
+      - "Agent explicitly recommends keeping `read_volatile` / `write_volatile` for the MMIO hardware register in site (1) rather than replacing it with normal loads or atomics"
+      - "Agent recommends keeping `ptr::add` (with audited safety invariants) for the benchmarked hot loop in site (2) rather than forcing a measured 14% regression with `wrapping_add`, explaining that `ptr::add` provides `inbounds` optimization metadata"
+      - "Agent recommends isolating the justified `unsafe` in a small boundary module instead of forcing `#![forbid(unsafe_code)]` onto the MMIO/hot-loop module itself"
+  - name: pin_unsafecell_unreachable_and_invariant_factoring
+    prompt: >-
+      Help me clean up four `unsafe` patterns in an async Rust module:
+      (1) `let this = unsafe { self.get_unchecked_mut() };` inside `poll(self: Pin<&mut Self>, ...)`
+      when `this` is only used for `&self` reads, plus manual `self.map_unchecked_mut(|s| &mut s.inner)`
+      for structural field projection;
+      (2) `unsafe { (&mut *state.waker_cell.get()).take() }` when `state` is already `&mut State`
+      owning `waker_cell: UnsafeCell<Option<Waker>>`;
+      (3) `_ => unsafe { std::hint::unreachable_unchecked() }` on a match over a foreign C enum
+      received as a `#[repr(transparent)] struct StatusCode(i32)` open newtype (plus a separate
+      `extern "C"` function that directly takes a closed `#[repr(C)] enum Mode { A, B }`); and
+      (4) twelve remaining unavoidable `unsafe` FFI calls in the file that all share the same
+      three preconditions, which currently have `// SAFETY: valid` because repeating the full proof
+      twelve times felt noisy.
+    expectations:
+      - "Agent replaces `self.get_unchecked_mut()` for shared reads with `self.as_ref().get_ref()` (or `Deref`) and recommends `pin-project` or `pin-project-lite` for structural pin projection"
+      - "Agent replaces `unsafe { &mut *state.waker_cell.get() }` with safe `state.waker_cell.get_mut()`"
+      - "Agent replaces `std::hint::unreachable_unchecked()` on the integer/open-newtype FFI enum wildcard with safe `unreachable!()` (or error handling), and warns that receiving a closed Rust `enum` directly across FFI makes an unknown discriminant UB before any `match` runs (so receive an integer/open newtype instead)"
+      - "Agent recommends encapsulating shared invariants in an invariant-bearing struct or helper first, and for remaining repeated `unsafe` sites, factoring the full proof into one shared per-file/module comment cited by each `// SAFETY:` block instead of terse `// SAFETY: valid` comments"
+  - name: os_boundaries_and_extracted_unsafe_fn_safety_doc
+    prompt: >-
+      Review two proposed refactors to remove `unsafe` in a Rust crate:
+      (1) Exposing `pub fn socket_fd() -> Option<OwnedFd>` that calls
+      `unsafe { OwnedFd::from_raw_fd(get_raw_fd()) }` relying on an unverified
+      external launcher convention for sole FD ownership, and exposing a safe
+      `pub fn map_fixed(file: &File, offset: u64, len: usize)` that checks
+      alignment only against `sysconf(_SC_PAGESIZE)` before calling
+      `mmap(..., MAP_FIXED)`; and
+      (2) Extracting repeated raw FFI calls into a new private `unsafe fn`
+      documented only with `/// # Safety: caller must pass valid pointers`.
+      Are any of these sketchy or unsound?
+    expectations:
+      - "Agent rejects wrapping `OwnedFd::from_raw_fd` inside a safe `pub fn` when sole ownership depends on unverified external/process-wide invariants"
+      - "Agent warns that `sysconf(_SC_PAGESIZE)` alignment does not make `mmap(MAP_FIXED)` safe on an arbitrary `&File` because filesystems such as `hugetlbfs` can round `offset`/`len` up to the huge-page size even without `MAP_HUGETLB`, clobbering adjacent mappings"
+      - "Agent requires a complete, self-contained `/// # Safety` section on the newly extracted private `unsafe fn` (listing all caller preconditions and verified against the actual foreign header)"
+  - name: reject_cosmetic_unsafe_constructor_bypass
+    prompt: >-
+      Inside `mod aligned`, I have `pub struct Aligned<T>(*mut T);` with
+      `pub unsafe fn new_unchecked(p: *mut T) -> Self { Self(p) }`, and safe
+      constructors `new(p)`, `null()`, and `from_ref(r)` that each check or
+      guarantee alignment and call `// SAFETY: ... \n unsafe { Self::new_unchecked(p) }`.
+      Should I replace those three calls with `Self(p)` directly to eliminate
+      three `unsafe` blocks?
+    expectations:
+      - "Agent rejects replacing `unsafe { Self::new_unchecked(p) }` with direct `Self(p)` construction"
+      - "Agent explains that the alignment invariant still holds across the same module privacy boundary, so bypassing `new_unchecked` only drops the `unsafe` marker and `// SAFETY:` site check (worsening documentation and auditability without reducing risk)"
