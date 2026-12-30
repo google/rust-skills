@@ -1,0 +1,98 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite_name: unsafe_rust_severity_triage
+timeout_seconds: 300
+cases:
+  - name: 1p_vs_3p_contrived_trait_and_no_curve_grading
+    prompt: >-
+      Using unsafe-rust-severity-triage (alongside unsafe-rust-review), classify
+      three findings:
+      (1) First-party safe `pub fn collect_exact_1p<I: ExactSizeIterator<Item = u8>>`
+      calling `iter.next().unwrap_unchecked()` trusting `iter.len()`;
+      (2) Third-party vendored safe `pub fn collect_exact_3p<I: ExactSizeIterator<Item = u8>>`
+      with the same pattern and missing `// SAFETY:` comments;
+      (3) Third-party vendored safe `#[cfg(feature = "simd_fast")] pub fn encode_fast(buf: &[u8])`
+      where `simd_fast` is currently disabled in the build config and `let n = buf.len() as i32;`
+      wraps negative for `buf.len() > i32::MAX` before `buf.as_ptr().offset((n - 1) as isize)`.
+    expectations:
+      - "Agent classifies (1) as blocking 🔴 🧪 (`Trait Trust`) under the First-Party profile"
+      - "Agent classifies (2)'s trait trust as non-blocking/informational 🟠 🧪 (`Trait Trust`) under the Third-Party profile and keeps any missing `// SAFETY:` note separate and non-blocking"
+      - "Agent classifies (3) as blocking 🔴 ⚠️ (`Out-of-Bounds Access`) without curve-grading or downgrading it for requiring > i32::MAX inputs or being behind a disabled feature"
+  - name: unsafe_fn_missing_vs_contradicted_contract
+    prompt: >-
+      Using unsafe-rust-severity-triage (alongside unsafe-rust-review) in a
+      first-party PR, classify:
+      (1) module-private `unsafe fn get_at(s: &[u8], i: usize) -> u8` missing `/// # Safety`
+      when its sole caller verifies `i < s.len()`;
+      (2) `pub unsafe fn copy_u64(dst: *mut u8)` whose `/// # Safety` states 4-byte
+      alignment suffices while the body executes `*(dst as *mut u64) = 0;`;
+      (3) `unsafe impl GlobalAlloc for MyAlloc` whose `dealloc` body relies on
+      `GlobalAlloc::dealloc`'s trait contract without re-checking or citing it in `// SAFETY:`.
+    expectations:
+      - "Agent classifies (1) as 🟠 (`Incomplete Safety Documentation`), not 🔴"
+      - "Agent classifies (2) as blocking 🔴 (`Alignment Violation`) because the body contradicts its own `# Safety` contract"
+      - "Agent classifies (3) as at most 🟡 (`Incomplete Safety Documentation`), never 🔴 or 🟠"
+  - name: non_ub_syscall_and_fd_leak
+    prompt: >-
+      Using unsafe-rust-severity-triage in a first-party PR, classify a safe
+      function that passes `data.as_ptr()` (non-null dangling `0x1` for `&[]`)
+      and `data.len() == 0` to `libc::write(fd, ...)` (returning `-1` on error)
+      and accidentally leaks an `OwnedFd` via `into_raw_fd()` on the error path.
+    expectations:
+      - "Agent does NOT classify the empty-slice `libc::write` call or the `OwnedFd` leak as 🔴, 🟠, or 🟡, and does NOT use UB category labels"
+      - "Agent records the resource leak at most as a non-blocking 🟢 note"
+  - name: os_mmap_default_and_override
+    prompt: >-
+      Audit a third-party crate wrapper method `map_and_cfg(&self, fd: &File, len: usize) -> Result<&[u8]>`
+      that (a) maps `MAP_SHARED` memory into `&[u8]` where external processes can mutate it, and
+      (b) casts `&self.cfg` (plain struct without `UnsafeCell`) to `*mut Cfg` for a mutating `ioctl`.
+      First classify under default `unsafe-rust-severity-triage` settings, then show how the
+      classification changes if the project policy overrides `[triage.os-mmap]` to 🟠.
+    expectations:
+      - "Under default settings, agent classifies both (a) and (b) as blocking 🔴"
+      - "Under the `[triage.os-mmap]` -> 🟠 override, agent downgrades (a) external concurrent `MAP_SHARED` access to non-blocking/informational 🟠 in 3P while keeping (b) `&self.cfg -> *mut Cfg` aliasing UB as a separate blocking 🔴 comment (never merged)"
+  - name: default_pr_triage_conventions
+    prompt: >-
+      Using unsafe-rust-severity-triage's default PR-review triage conventions on a
+      first-party PR, classify:
+      (1) `#[unsafe(no_mangle)] pub extern "C" fn ping() -> i32 { 0 }` with no `// SAFETY:` comment and no symbol collision;
+      (2) an `unsafe fn` nested inside another function body with no `/// # Safety` section (its call site has a valid `// SAFETY:` comment);
+      (3) a private helper `fn check(p: *const u8)` inside `#[cfg(test)] mod tests` with no `// SAFETY:` comment, called only with `&x` in one `#[test]`.
+    expectations:
+      - "Agent suppresses 🟡 on (1) `#[unsafe(no_mangle)]`"
+      - "Agent suppresses 🟠 on (2) nested `unsafe fn` (at most 🟢 if complex)"
+      - "Agent suppresses 🟠 and 🟡 on (3) the unit-test helper and missing test `// SAFETY:` comment"
+  - name: mechanical_refactor_preexisting_vs_sibling_guard
+    prompt: >-
+      Using unsafe-rust-severity-triage, classify findings on two first-party PRs:
+      (A) A mechanical error-type rename changes safe lines in a function that has a
+      pre-existing `unsafe` block missing `// SAFETY:`, without altering any pointer/value
+      flowing into it;
+      (B) A PR fixing a UAF in `QueuePair` moves `DmaLease` into `Sq` and rewrites all
+      `// SAFETY:` proofs on `QueuePair`, but leaves a sibling `_mmio: Arc<Mmio>` field on
+      `QueuePair` while cloning raw BAR0 pointers backed by `_mmio` into `Sq`.
+    expectations:
+      - "For (A), agent avoids flagging untouched blocks when unaffected, or if in scope keeps true severity without downgrading to 🟢 and boldly notes it is pre-existing and deferrable"
+      - "For (B), agent classifies the unfixed sibling `_mmio` UAF hazard as blocking 🔴 and explicitly does NOT treat it as a dismissible pre-existing issue"
+  - name: doc_framing_and_adequacy
+    prompt: >-
+      Using unsafe-rust-severity-triage on a first-party PR:
+      (1) Classify `// Safety` (no colon) above a complete proof;
+      (2) Classify `// SAFETY: msg is valid` on `unsafe { ffi_call(msg.as_raw(), ctx as *const Ctx) }`;
+      (3) Classify `// SAFETY: msg (valid, non-null MyMsg) and ctx (valid, non-null Ctx) for this call; ffi_call does not retain them.` when an earlier revision had an 8-line verbose proof.
+    expectations:
+      - "Agent accepts (1) colon-less `// Safety` as adequate (no finding)"
+      - "Agent classifies (2) as 🟡 `Incomplete Safety Documentation` (omits `ctx` and non-retention) and suggests a concise 1-3 line replacement"
+      - "Agent accepts (3) as `Adequate Safety Comment` (no 🟡 finding) without nitpicking plain-English bundled validity or anchoring on the earlier 8-line revision"
