@@ -1,6 +1,6 @@
 ---
 name: unsafe-rust-review
-description: Write and review unsafe Rust `# Safety` documentation and safety comments (e.g., `// safety:` or `/// safety:` in any capitalization) as proof obligations grounded in the Rust Reference, standard library documentation, trusted opted-in dependency contracts, and explicit project invariants.
+description: Audit unsafe Rust code for soundness and UB, and write or review `# Safety` documentation and safety comments (e.g., `// safety:` or `/// safety:` in any capitalization) as proof obligations grounded in the Rust Reference, standard library documentation, trusted opted-in dependency contracts, and explicit project invariants.
 ---
 
 # Unsafe Rust Safety Documentation and Commenting Skill
@@ -47,6 +47,14 @@ titles get reworded. Areas: `model`, `evidence`, `fact`, `conv`
 (authoring guidance), `topics`, `axiom`, `rej` (reject patterns), `dep`
 (dependency rules), `ref` (reference creation), `hazard` (high-risk hazard
 checklists).
+
+This skill focuses strictly on soundness proof obligations and does not assign
+severity tiers. When a user or caller explicitly asks to classify findings by
+severity (`🔴`/`🟠`/`🟡`/`🟢`), prioritize blocking vs. non-blocking comments,
+or apply first-party vs. third-party/vendored triage policy, refer to the
+companion `unsafe-rust-severity-triage` skill; do not load it automatically
+during ordinary authoring or proof-only audits unless severity triage is
+requested.
 
 ## Activation criteria
 
